@@ -1,3 +1,0 @@
-kind: Added
-body: 'Add the `neo4jaura_database` resource (including `replicate_from_database_id` replication) and the `neo4jaura_databases` data source for instances created with `multi_database = true`'
-time: 2026-11-29T00:00:00Z
