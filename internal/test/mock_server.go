@@ -79,6 +79,12 @@ type MockServer struct {
 	deletedOrganizationUsers map[string]bool
 	// invites is keyed by "<orgId>/<inviteId>" and stores organization invites.
 	invites map[string]client.OrganizationInviteData
+	// databases is keyed by "<orgId>/<projectId>/<instanceId>/<dbId>" and stores
+	// the databases of multi-database-capable instances.
+	databases map[string]client.DatabaseSummaryData
+	// databaseCreateCount tracks, per "<orgId>/<projectId>/<instanceId>", how many
+	// databases have been created via POST; used to generate deterministic IDs.
+	databaseCreateCount map[string]int
 }
 
 // NewMockServer creates a new MockServer, registers all handlers, and starts
@@ -93,6 +99,8 @@ func NewMockServer() *MockServer {
 		organizationUsers:                make(map[string]client.OrganizationUserData),
 		deletedOrganizationUsers:         make(map[string]bool),
 		invites:                          make(map[string]client.OrganizationInviteData),
+		databases:                        make(map[string]client.DatabaseSummaryData),
+		databaseCreateCount:              make(map[string]int),
 	}
 
 	mux := http.NewServeMux()
@@ -130,6 +138,8 @@ func (ms *MockServer) Reset() {
 	ms.organizationUsers = make(map[string]client.OrganizationUserData)
 	ms.deletedOrganizationUsers = make(map[string]bool)
 	ms.invites = make(map[string]client.OrganizationInviteData)
+	ms.databases = make(map[string]client.DatabaseSummaryData)
+	ms.databaseCreateCount = make(map[string]int)
 	ms.disableMultiDatabaseOnNextCreate = false
 	ms.organizationListCount = 0
 	ms.failOrganizationList = false
@@ -315,6 +325,49 @@ func (ms *MockServer) OrganizationInvites(orgId string) []client.OrganizationInv
 	for key, invite := range ms.invites {
 		if strings.HasPrefix(key, orgId+"/") {
 			data = append(data, invite)
+		}
+	}
+	return data
+}
+
+// SeedDatabase inserts a database into the mock's state store, making it
+// available via the v2beta1 instance-database endpoints.
+func (ms *MockServer) SeedDatabase(orgId, projectId, instanceId string, db client.DatabaseSummaryData) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	ms.databases[databaseKey(orgId, projectId, instanceId, db.Id)] = db
+}
+
+// DatabaseExists reports whether a database with the given IDs is present in
+// the mock's state store. Used by CheckDestroy assertions.
+func (ms *MockServer) DatabaseExists(orgId, projectId, instanceId, databaseId string) bool {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	_, ok := ms.databases[databaseKey(orgId, projectId, instanceId, databaseId)]
+	return ok
+}
+
+// DeleteDatabase removes a database from the mock's state store out-of-band,
+// simulating an external deletion without going through the Terraform delete
+// path. After calling this, GET on the database returns 404, which triggers
+// resp.State.RemoveResource in DatabaseResource.Read and causes Terraform to
+// plan recreation on the next apply.
+func (ms *MockServer) DeleteDatabase(orgId, projectId, instanceId, databaseId string) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	delete(ms.databases, databaseKey(orgId, projectId, instanceId, databaseId))
+}
+
+// Databases returns all databases currently stored for the given instance.
+func (ms *MockServer) Databases(orgId, projectId, instanceId string) []client.DatabaseSummaryData {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	prefix := orgId + "/" + projectId + "/" + instanceId + "/"
+	var data []client.DatabaseSummaryData
+	for key, db := range ms.databases {
+		if strings.HasPrefix(key, prefix) {
+			data = append(data, db)
 		}
 	}
 	return data
@@ -732,6 +785,22 @@ func (ms *MockServer) routeV2Beta1(w http.ResponseWriter, r *http.Request) {
 	// DELETE /v2beta1/organizations/{orgId}/invites/{inviteId}
 	case len(parts) == 4 && parts[0] == "organizations" && parts[2] == "invites" && r.Method == http.MethodDelete:
 		ms.handleDeleteOrganizationInvite(w, r, parts[1], parts[3])
+
+	// GET /v2beta1/organizations/{orgId}/projects/{projectId}/instances/{instanceId}/databases
+	case len(parts) == 7 && parts[0] == "organizations" && parts[2] == "projects" && parts[4] == "instances" && parts[6] == "databases" && r.Method == http.MethodGet:
+		ms.handleGetDatabases(w, r, parts[1], parts[3], parts[5])
+
+	// POST /v2beta1/organizations/{orgId}/projects/{projectId}/instances/{instanceId}/databases
+	case len(parts) == 7 && parts[0] == "organizations" && parts[2] == "projects" && parts[4] == "instances" && parts[6] == "databases" && r.Method == http.MethodPost:
+		ms.handlePostDatabase(w, r, parts[1], parts[3], parts[5])
+
+	// GET /v2beta1/organizations/{orgId}/projects/{projectId}/instances/{instanceId}/databases/{databaseId}
+	case len(parts) == 8 && parts[0] == "organizations" && parts[2] == "projects" && parts[4] == "instances" && parts[6] == "databases" && r.Method == http.MethodGet:
+		ms.handleGetDatabase(w, r, parts[1], parts[3], parts[5], parts[7])
+
+	// DELETE /v2beta1/organizations/{orgId}/projects/{projectId}/instances/{instanceId}/databases/{databaseId}
+	case len(parts) == 8 && parts[0] == "organizations" && parts[2] == "projects" && parts[4] == "instances" && parts[6] == "databases" && r.Method == http.MethodDelete:
+		ms.handleDeleteDatabase(w, r, parts[1], parts[3], parts[5], parts[7])
 
 	default:
 		http.NotFound(w, r)
@@ -1252,6 +1321,98 @@ func (ms *MockServer) handleGetOrganizations(w http.ResponseWriter, _ *http.Requ
 }
 
 // ---------------------------------------------------------------------------
+// V2beta1 instance-database handlers (multidb)
+// ---------------------------------------------------------------------------
+
+func (ms *MockServer) handleGetDatabases(w http.ResponseWriter, _ *http.Request, orgId, projectId, instanceId string) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	prefix := databaseKeyPrefix(orgId, projectId, instanceId)
+	data := []client.DatabaseSummaryData{}
+	for key, db := range ms.databases {
+		if strings.HasPrefix(key, prefix) {
+			data = append(data, db)
+		}
+	}
+	writeJSON(w, http.StatusOK, client.GetDatabasesResponse{Data: data})
+}
+
+func (ms *MockServer) handlePostDatabase(w http.ResponseWriter, r *http.Request, orgId, projectId, instanceId string) {
+	var req client.PostDatabaseRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if req.Name == "" {
+		http.Error(w, "database name is required", http.StatusBadRequest)
+		return
+	}
+
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	// Instances without multiple databases reject new databases (409 Conflict).
+	// Databases seeded for instances the mock does not know are accepted, so
+	// database tests do not need to seed an instance.
+	if instance, ok := ms.instances[instanceId]; ok && !instance.multiDatabase {
+		http.Error(w, "instance does not support multiple databases", http.StatusConflict)
+		return
+	}
+
+	// Database names are unique per instance (409 Conflict otherwise).
+	prefix := databaseKeyPrefix(orgId, projectId, instanceId)
+	for key, existing := range ms.databases {
+		if strings.HasPrefix(key, prefix) && existing.Name == req.Name {
+			http.Error(w, "a database with this name already exists", http.StatusConflict)
+			return
+		}
+	}
+
+	// Replication source must exist on the same instance (spec: 422 otherwise).
+	if req.ReplicateFromDatabaseId != nil {
+		if _, ok := ms.databases[databaseKey(orgId, projectId, instanceId, *req.ReplicateFromDatabaseId)]; !ok {
+			http.Error(w, "replicate_from_database_id does not exist on this instance", http.StatusUnprocessableEntity)
+			return
+		}
+	}
+
+	ms.databaseCreateCount[prefix]++
+	db := client.DatabaseSummaryData{
+		Id:   fmt.Sprintf("db-%s-%04d", instanceId, ms.databaseCreateCount[prefix]),
+		Name: req.Name,
+	}
+	ms.databases[databaseKey(orgId, projectId, instanceId, db.Id)] = db
+
+	writeJSON(w, http.StatusCreated, client.PostDatabaseResponse{Data: db})
+}
+
+func (ms *MockServer) handleGetDatabase(w http.ResponseWriter, _ *http.Request, orgId, projectId, instanceId, databaseId string) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	db, ok := ms.databases[databaseKey(orgId, projectId, instanceId, databaseId)]
+	if !ok {
+		http.NotFound(w, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, client.GetDatabaseResponse{Data: db})
+}
+
+func (ms *MockServer) handleDeleteDatabase(w http.ResponseWriter, _ *http.Request, orgId, projectId, instanceId, databaseId string) {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+
+	key := databaseKey(orgId, projectId, instanceId, databaseId)
+	if _, ok := ms.databases[key]; !ok {
+		http.NotFound(w, nil)
+		return
+	}
+	delete(ms.databases, key)
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -1269,6 +1430,14 @@ func orgUserKey(orgId, userId string) string {
 
 func inviteKey(orgId, inviteId string) string {
 	return orgId + "/" + inviteId
+}
+
+func databaseKeyPrefix(orgId, projectId, instanceId string) string {
+	return orgId + "/" + projectId + "/" + instanceId + "/"
+}
+
+func databaseKey(orgId, projectId, instanceId, databaseId string) string {
+	return databaseKeyPrefix(orgId, projectId, instanceId) + databaseId
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
