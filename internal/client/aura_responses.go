@@ -201,6 +201,25 @@ type GetOrganizationsResponse struct {
 	Data []OrganizationData `json:"data"`
 }
 
+// DatabaseSummaryData is the database representation returned by the
+// v2beta1 databases endpoints (list, get, and create).
+type DatabaseSummaryData struct {
+	Id   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type GetDatabasesResponse struct {
+	Data []DatabaseSummaryData `json:"data"`
+}
+
+type GetDatabaseResponse struct {
+	Data DatabaseSummaryData `json:"data"`
+}
+
+type PostDatabaseResponse struct {
+	Data DatabaseSummaryData `json:"data"`
+}
+
 type OrganizationData struct {
 	Id   string `json:"id"`
 	Name string `json:"name"`

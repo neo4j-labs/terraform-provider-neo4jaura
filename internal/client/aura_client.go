@@ -33,6 +33,11 @@ import (
 // condition and remove the resource from state (drift detection).
 var ErrNotFound = errors.New("resource not found")
 
+// ErrConflict is returned by AuraApi methods when the Aura API responds with
+// HTTP 409. Callers should use errors.Is(err, ErrConflict) to explain the
+// conflict in terms of the Terraform configuration.
+var ErrConflict = errors.New("conflict")
+
 const (
 	defaultAuraBasePath = "https://api.neo4j.io"
 )

@@ -72,6 +72,11 @@ type PatchOrganizationUserRequest struct {
 	OrganizationRoles []string `json:"organization_roles"`
 }
 
+type PostDatabaseRequest struct {
+	Name                    string  `json:"name"`
+	ReplicateFromDatabaseId *string `json:"replicate_from_database_id,omitempty"`
+}
+
 type ProjectInviteRequest struct {
 	ProjectId    string   `json:"project_id"`
 	ProjectRoles []string `json:"project_roles"`
