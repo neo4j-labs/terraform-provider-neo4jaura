@@ -97,6 +97,12 @@ data "neo4jaura_databases" "on_instance" {
 					map[string]string{"name": "live-test-database"},
 				),
 			},
+			{
+				// Fails with "the plan was not empty" if Read does not refresh the same values the
+				// configuration sets, e.g. when the API omits the database name from its response.
+				Config:   config,
+				PlanOnly: true,
+			},
 		},
 	})
 }

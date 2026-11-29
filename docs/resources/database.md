@@ -12,6 +12,8 @@ Manages a database on a Neo4j Aura instance created with `multi_database = true`
 
 -> **Note:** Databases can only be created on an instance with multiple databases enabled: a `neo4jaura_instance` with `multi_database = true`. On any other instance the Aura API responds with `409 Conflict`, which the provider reports as `Conflict creating database` together with the likely causes. An instance with a single database only has the platform's default database, which this resource does not manage.
 
+-> **Note:** The Aura API reports no status for databases, so the provider cannot wait until a new database is ready. A replica (`replicate_from_database_id`) created in the same apply as its source may be rejected because the source is not ready yet; running `terraform apply` again creates it.
+
 -> **Note:** The default databases (`neo4j`, `system`) are created and managed by the platform and cannot be managed via this resource.
 
 ## Example Usage
