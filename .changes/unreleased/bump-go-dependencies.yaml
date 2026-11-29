@@ -1,3 +1,0 @@
-kind: Changed
-body: 'Bump Go dependencies (terraform-plugin-testing v1.16.0, terraform-plugin-docs v0.25.0, testify v1.12.1, golang.org/x/*, grpc v1.85.0 and others)'
-time: 2026-11-29T00:00:00Z
