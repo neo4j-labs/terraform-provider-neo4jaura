@@ -10,7 +10,7 @@ description: |-
 
 Manages a database on a Neo4j Aura instance created with `multi_database = true`.
 
--> **Note:** Databases can only be created on an instance with multiple databases enabled: a `neo4jaura_instance` with `multi_database = true`. On any other instance the Aura API responds with `409 Conflict`, and the provider reports that the instance does not accept the database. An instance with a single database only has the platform's default database, which this resource does not manage.
+-> **Note:** Databases can only be created on an instance with multiple databases enabled: a `neo4jaura_instance` with `multi_database = true`. On any other instance the Aura API responds with `409 Conflict`, which the provider reports as `Conflict creating database` together with the likely causes. An instance with a single database only has the platform's default database, which this resource does not manage.
 
 -> **Note:** The default databases (`neo4j`, `system`) are created and managed by the platform and cannot be managed via this resource.
 
@@ -61,7 +61,7 @@ output "database_id" {
 
 ### Optional
 
-- `replicate_from_database_id` (String) The ID of an existing database on the same instance to replicate from. Must be provided on its own. Changing this forces recreation.
+- `replicate_from_database_id` (String) The ID of an existing database on the same instance to replicate from. Must be provided on its own. Changing this forces recreation. The Aura API does not return it, so it is never refreshed from the API; when importing a replica, pass it as the fifth part of the import ID.
 
 ### Read-Only
 
@@ -75,4 +75,7 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 terraform import neo4jaura_database.this <organization_id>,<project_id>,<instance_id>,<database_name>
+
+# A replica: add the ID of the database it replicates from, which the Aura API does not return.
+terraform import neo4jaura_database.replica <organization_id>,<project_id>,<instance_id>,<database_name>,<replicate_from_database_id>
 ```

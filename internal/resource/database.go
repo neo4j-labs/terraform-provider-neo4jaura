@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
@@ -173,10 +174,12 @@ func (r *DatabaseResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 			},
 			"replicate_from_database_id": schema.StringAttribute{
 				Optional: true,
-				MarkdownDescription: "The ID of an existing database on the same instance to replicate from. " +
-					"Must be provided on its own. Changing this forces recreation.",
-				Description: "The ID of an existing database on the same instance to replicate from. " +
-					"Must be provided on its own. Changing this forces recreation.",
+				MarkdownDescription: "The ID of an existing database on the same instance to replicate from. Must be provided on its own. " +
+					"Changing this forces recreation. The Aura API does not return it, so it is never refreshed " +
+					"from the API; when importing a replica, pass it as the fifth part of the import ID.",
+				Description: "The ID of an existing database on the same instance to replicate from. Must be provided on its own. " +
+					"Changing this forces recreation. The Aura API does not return it, so it is never refreshed " +
+					"from the API; when importing a replica, pass it as the fifth part of the import ID.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -208,8 +211,8 @@ func (r *DatabaseResource) Create(ctx context.Context, request resource.CreateRe
 	createResp, err := r.auraApi.PostDatabase(ctx, orgId, projectId, instanceId, createReq)
 	if errors.Is(err, client.ErrConflict) {
 		response.Diagnostics.AddError(
-			"Instance does not accept the database",
-			conflictDetail(instanceId, err),
+			"Conflict creating database",
+			describeCreateConflict(instanceId, name, err),
 		)
 		return
 	}
@@ -221,33 +224,22 @@ func (r *DatabaseResource) Create(ctx context.Context, request resource.CreateRe
 		return
 	}
 
+	// State is saved as soon as the database exists, so that no later failure can leave it
+	// in Aura without a record in Terraform. Drift (e.g. a deletion right after creation)
+	// is detected by the next Read.
 	data.DatabaseId = types.StringValue(createResp.Data.Id)
-
-	// Read back to confirm the database is visible (delete-during-create and
-	// other races surface here as a not-found error instead of silent drift).
-	if _, err := r.auraApi.GetDatabaseById(ctx, orgId, projectId, instanceId, createResp.Data.Id); err != nil {
-		response.Diagnostics.AddError(
-			"Error reading database after creation",
-			fmt.Sprintf("organization_id=%s project_id=%s instance_id=%s database_id=%s: %s",
-				orgId, projectId, instanceId, createResp.Data.Id, err.Error()),
-		)
-		return
-	}
-
 	response.Diagnostics.Append(response.State.Set(ctx, &data)...)
-	if response.Diagnostics.HasError() {
-		return
-	}
 }
 
-// conflictDetail explains an HTTP 409 from the create-database endpoint. The most common cause is an
-// instance created without multiple databases, so the hint names the configuration that fixes it. The
-// API response is kept because a 409 can have other causes.
-func conflictDetail(instanceId string, err error) string {
+// describeCreateConflict explains an HTTP 409 from the create-database endpoint. A 409 has several
+// possible causes, so it lists the likely ones and keeps the API response.
+func describeCreateConflict(instanceId, name string, err error) string {
 	multiDatabaseTypes := strings.Join(domain.MultiDatabaseInstanceTypes, ", ")
-	return fmt.Sprintf("instance_id=%s: the Aura API responded with 409 Conflict. "+
-		"Databases can only be created on an instance with multi_database = true, "+
-		"which requires one of the instance types %s. API response: %s", instanceId, multiDatabaseTypes, err.Error())
+	return fmt.Sprintf("instance_id=%s name=%s: the Aura API responded with 409 Conflict. Likely causes:\n"+
+		"- the instance was not created with multi_database = true (requires one of the instance types %s);\n"+
+		"- a database with this name already exists on the instance;\n"+
+		"- another operation is in progress on the instance.\n"+
+		"API response: %s", instanceId, name, multiDatabaseTypes, err.Error())
 }
 
 func (r *DatabaseResource) Read(ctx context.Context, request resource.ReadRequest, response *resource.ReadResponse) {
@@ -390,43 +382,44 @@ func (r *DatabaseResource) Delete(ctx context.Context, request resource.DeleteRe
 	}
 }
 
+// databaseImportFormat is the import ID format. The source database ID is optional, because the API never
+// returns it: a replica imported without it would plan a replacement when the configuration sets
+// replicate_from_database_id.
+const databaseImportFormat = "{organization_id},{project_id},{instance_id},{database_name}[,{replicate_from_database_id}]"
+
 func (r *DatabaseResource) ImportState(ctx context.Context, request resource.ImportStateRequest, response *resource.ImportStateResponse) {
-	// The import ID uses the database *name* (not ID), since the name is what
-	// the user knows: {organization_id},{project_id},{instance_id},{database_name}.
+	// The import ID uses the database *name* (not ID), since the name is what the user knows.
 	parts := strings.Split(request.ID, ",")
-	if len(parts) != 4 {
-		response.Diagnostics.AddError(
-			"Invalid import ID",
-			fmt.Sprintf("Expected format: {organization_id},{project_id},{instance_id},{database_name}. Got: %q", request.ID),
-		)
-		return
-	}
 	for i, part := range parts {
 		parts[i] = strings.TrimSpace(part)
 	}
-	if parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+	if !isValidDatabaseImportId(parts) {
 		response.Diagnostics.AddError(
 			"Invalid import ID",
-			fmt.Sprintf("Expected format: {organization_id},{project_id},{instance_id},{database_name}. Got: %q", request.ID),
+			fmt.Sprintf("Expected format: %s. Got: %q", databaseImportFormat, request.ID),
 		)
 		return
 	}
-	orgId, projectId, instanceId, databaseName := parts[0], parts[1], parts[2], parts[3]
 
-	response.Diagnostics.Append(response.State.SetAttribute(ctx, path.Root("organization_id"), orgId)...)
-	if response.Diagnostics.HasError() {
-		return
+	attributes := map[string]string{
+		"organization_id": parts[0],
+		"project_id":      parts[1],
+		"instance_id":     parts[2],
+		"name":            parts[3],
 	}
-	response.Diagnostics.Append(response.State.SetAttribute(ctx, path.Root("project_id"), projectId)...)
-	if response.Diagnostics.HasError() {
-		return
+	if len(parts) == 5 {
+		attributes["replicate_from_database_id"] = parts[4]
 	}
-	response.Diagnostics.Append(response.State.SetAttribute(ctx, path.Root("instance_id"), instanceId)...)
-	if response.Diagnostics.HasError() {
-		return
+	for name, value := range attributes {
+		attributePath := path.Root(name)
+		response.Diagnostics.Append(response.State.SetAttribute(ctx, attributePath, value)...)
 	}
-	response.Diagnostics.Append(response.State.SetAttribute(ctx, path.Root("name"), databaseName)...)
-	if response.Diagnostics.HasError() {
-		return
+}
+
+// isValidDatabaseImportId reports whether the import ID parts have four or five non-empty values.
+func isValidDatabaseImportId(parts []string) bool {
+	if len(parts) != 4 && len(parts) != 5 {
+		return false
 	}
+	return !slices.Contains(parts, "")
 }

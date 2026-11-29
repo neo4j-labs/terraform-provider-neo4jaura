@@ -10,7 +10,7 @@ description: |-
 
 {{ .Description | trimspace }}
 
--> **Note:** Databases can only be created on an instance with multiple databases enabled: a `neo4jaura_instance` with `multi_database = true`. On any other instance the Aura API responds with `409 Conflict`, and the provider reports that the instance does not accept the database. An instance with a single database only has the platform's default database, which this resource does not manage.
+-> **Note:** Databases can only be created on an instance with multiple databases enabled: a `neo4jaura_instance` with `multi_database = true`. On any other instance the Aura API responds with `409 Conflict`, which the provider reports as `Conflict creating database` together with the likely causes. An instance with a single database only has the platform's default database, which this resource does not manage.
 
 -> **Note:** The default databases (`neo4j`, `system`) are created and managed by the platform and cannot be managed via this resource.
 

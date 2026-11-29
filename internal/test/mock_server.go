@@ -1360,6 +1360,15 @@ func (ms *MockServer) handlePostDatabase(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// Database names are unique per instance (409 Conflict otherwise).
+	prefix := databaseKeyPrefix(orgId, projectId, instanceId)
+	for key, existing := range ms.databases {
+		if strings.HasPrefix(key, prefix) && existing.Name == req.Name {
+			http.Error(w, "a database with this name already exists", http.StatusConflict)
+			return
+		}
+	}
+
 	// Replication source must exist on the same instance (spec: 422 otherwise).
 	if req.ReplicateFromDatabaseId != nil {
 		if _, ok := ms.databases[databaseKey(orgId, projectId, instanceId, *req.ReplicateFromDatabaseId)]; !ok {
@@ -1368,7 +1377,6 @@ func (ms *MockServer) handlePostDatabase(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	prefix := databaseKeyPrefix(orgId, projectId, instanceId)
 	ms.databaseCreateCount[prefix]++
 	db := client.DatabaseSummaryData{
 		Id:   fmt.Sprintf("db-%s-%04d", instanceId, ms.databaseCreateCount[prefix]),

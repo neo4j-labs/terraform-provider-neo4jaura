@@ -483,8 +483,119 @@ func TestAcc_database_rejected_on_single_database_instance(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      testAccDatabaseOnSingleDatabaseInstanceConfig,
-				ExpectError: regexp.MustCompile(`(?s)Instance does not accept the database.*multi_database\s+=\s+true`),
+				ExpectError: regexp.MustCompile(`(?s)Conflict creating database.*multi_database\s+=\s+true`),
 			},
 		},
 	})
+}
+
+// TestAcc_database_rejected_on_duplicate_name verifies that creating a database
+// whose name already exists on the instance reports the API's 409 Conflict.
+func TestAcc_database_rejected_on_duplicate_name(t *testing.T) {
+	testMockServer.Reset()
+	testMockServer.SeedDatabase(databaseOrgId, databaseProjectId, databaseInstanceId, client.DatabaseSummaryData{
+		Id:   "db-existing",
+		Name: "test-database",
+	})
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      testAccDatabaseConfig,
+				ExpectError: regexp.MustCompile(`(?s)Conflict creating database.*already\s+exists`),
+			},
+		},
+	})
+}
+
+// TestAcc_database_import_replica imports a replica with the source database ID as
+// the fifth part of the import ID. The API never returns the source, so without it
+// the configured replicate_from_database_id would plan a replacement.
+func TestAcc_database_import_replica(t *testing.T) {
+	const (
+		sourceDatabaseId  = "db-source-001"
+		replicaDatabaseId = "db-replica-001"
+		replicaName       = "replica-database"
+	)
+	importID := databaseOrgId + "," + databaseProjectId + "," + databaseInstanceId + "," + replicaName + "," + sourceDatabaseId
+
+	testMockServer.Reset()
+	testMockServer.SeedDatabase(databaseOrgId, databaseProjectId, databaseInstanceId, client.DatabaseSummaryData{
+		Id:   sourceDatabaseId,
+		Name: "source-database",
+	})
+	testMockServer.SeedDatabase(databaseOrgId, databaseProjectId, databaseInstanceId, client.DatabaseSummaryData{
+		Id:   replicaDatabaseId,
+		Name: replicaName,
+	})
+
+	replicaConfig := defaultProviderConfig + `
+resource "neo4jaura_database" "replica" {
+  organization_id            = "` + databaseOrgId + `"
+  project_id                 = "` + databaseProjectId + `"
+  instance_id                = "` + databaseInstanceId + `"
+  name                       = "` + replicaName + `"
+  replicate_from_database_id = "` + sourceDatabaseId + `"
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             replicaConfig,
+				ResourceName:       "neo4jaura_database.replica",
+				ImportState:        true,
+				ImportStateId:      importID,
+				ImportStatePersist: true,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(
+						"neo4jaura_database.replica",
+						tfjsonpath.New("replicate_from_database_id"),
+						knownvalue.StringExact(sourceDatabaseId),
+					),
+					statecheck.ExpectKnownValue(
+						"neo4jaura_database.replica",
+						tfjsonpath.New("database_id"),
+						knownvalue.StringExact(replicaDatabaseId),
+					),
+				},
+			},
+			{
+				// Fails with "the plan was not empty" if the import did not record the source.
+				Config:   replicaConfig,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+// TestAcc_database_import_invalid_id verifies that import IDs with too few or too
+// many parts, or an empty part, are rejected.
+func TestAcc_database_import_invalid_id(t *testing.T) {
+	testMockServer.Reset()
+
+	invalidIds := []string{
+		databaseOrgId + "," + databaseProjectId + "," + databaseInstanceId,
+		databaseOrgId + "," + databaseProjectId + "," + databaseInstanceId + ",name,source,extra",
+		databaseOrgId + "," + databaseProjectId + "," + databaseInstanceId + ",name,",
+	}
+	for _, invalidId := range invalidIds {
+		resource.Test(t, resource.TestCase{
+			PreCheck:                 func() { testAccPreCheck(t) },
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config:        testAccDatabaseConfig,
+					ResourceName:  "neo4jaura_database.this",
+					ImportState:   true,
+					ImportStateId: invalidId,
+					ExpectError:   regexp.MustCompile(`Invalid import ID`),
+				},
+			},
+		})
+	}
 }

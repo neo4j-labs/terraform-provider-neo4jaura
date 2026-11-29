@@ -88,13 +88,14 @@ data "neo4jaura_databases" "on_instance" {
 						tfjsonpath.New("database_id"),
 						knownvalue.NotNull(),
 					),
-					// The data source sees the new database alongside the instance's default database.
-					statecheck.ExpectKnownValue(
-						"data.neo4jaura_databases.on_instance",
-						tfjsonpath.New("databases"),
-						knownvalue.ListSizeExact(2),
-					),
 				},
+				// The data source lists the new database. The number of default databases the
+				// API also lists is not checked.
+				Check: resource.TestCheckTypeSetElemNestedAttrs(
+					"data.neo4jaura_databases.on_instance",
+					"databases.*",
+					map[string]string{"name": "live-test-database"},
+				),
 			},
 		},
 	})
